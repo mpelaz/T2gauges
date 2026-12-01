@@ -30,6 +30,8 @@ constexpr uint16_t STARTUP_SWEEP_RPM = 6500;
 constexpr uint16_t TEMPERATURE_MOTOR_STEPS = 361;
 constexpr uint16_t TEMPERATURE_MIN_C = 0;
 constexpr uint16_t TEMPERATURE_MAX_C = 150;
+constexpr uint16_t TEMPERATURE_HOME_EXTRA_STEPS = 60;
+constexpr uint16_t TEMPERATURE_HOME_STEP_US = 6000;
 
 constexpr size_t COMMAND_BUFFER_SIZE = 32;
 
@@ -221,6 +223,28 @@ void configureOilTemperatureSpeed() {
       OIL_TEMPERATURE_ACCEL_TABLE[OIL_TEMPERATURE_ACCEL_TABLE_SIZE - 1][0];
 }
 
+void homeOilTemperatureSlowly() {
+  // SwitecX25::zero() usa 800 us/paso. Esta aguja tiene demasiada inercia
+  // para seguir esa velocidad y puede perder todos los pasos de retorno.
+  // Forzamos pasos fisicos hacia cero a la velocidad lenta del indicador y
+  // anadimos margen para garantizar el contacto con el tope.
+  const uint16_t homingSteps =
+      Config::TEMPERATURE_MOTOR_STEPS +
+      Config::TEMPERATURE_HOME_EXTRA_STEPS;
+
+  for (uint16_t step = 0; step < homingSteps; ++step) {
+    oilTemperatureGauge.currentStep = 1;
+    oilTemperatureGauge.stepDown();
+    delayMicroseconds(Config::TEMPERATURE_HOME_STEP_US);
+  }
+
+  oilTemperatureGauge.currentStep = 0;
+  oilTemperatureGauge.targetStep = 0;
+  oilTemperatureGauge.vel = 0;
+  oilTemperatureGauge.dir = 0;
+  oilTemperatureGauge.stopped = true;
+}
+
 void runAbbreviatedStartupReset() {
   // Se presupone que el apagado anterior dejo ambas agujas en cero.
   // Primero barre a 6500 RPM / 150 C, sin golpear cero al inicio.
@@ -235,7 +259,7 @@ void runAbbreviatedStartupReset() {
 
   // El unico contacto con el tope cero sucede al terminar el barrido.
   tachometer.zero();
-  oilTemperatureGauge.zero();
+  homeOilTemperatureSlowly();
 }
 
 void setup() {

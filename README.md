@@ -19,7 +19,7 @@ Las agujas se moverán a `3500 RPM` y `115 °C`. Los valores fuera de escala que
 
 El motor de temperatura usa la misma aceleración del tacómetro con todos los retardos multiplicados por diez. Por tanto, su movimiento mecánico es diez veces más lento, también durante el barrido inicial.
 
-El reset de arranque no golpea primero el tope cero: parte de la posición aparcada, sube directamente a `6500 RPM` y `150 °C`, y después lleva ambas agujas contra el tope cero.
+El reset de arranque no golpea primero el tope cero: parte de la posición aparcada, sube directamente a `6500 RPM` y `150 °C`, y después lleva ambas agujas contra el tope cero. El retorno de temperatura usa pasos lentos y un margen adicional contra el tope para que la inercia de la aguja no haga perder la calibración.
 
 ## PlatformIO y VS Code
 
