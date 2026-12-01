@@ -17,6 +17,10 @@ Después de cargar el programa, abre el monitor serie a `115200` bps y envía do
 
 Las agujas se moverán a `3500 RPM` y `115 °C`. Los valores fuera de escala quedan limitados a `7000 RPM` y `150 °C`.
 
+El motor de temperatura usa la misma aceleración del tacómetro con todos los retardos multiplicados por diez. Por tanto, su movimiento mecánico es diez veces más lento, también durante el barrido inicial.
+
+El reset de arranque no golpea primero el tope cero: parte de la posición aparcada, sube directamente a `6500 RPM` y `150 °C`, y después lleva ambas agujas contra el tope cero.
+
 ## PlatformIO y VS Code
 
 La raíz de esta carpeta es un proyecto PlatformIO. La extensión recomendada está declarada en `.vscode/extensions.json` y la configuración usa el Core y Python integrados de PlatformIO.
