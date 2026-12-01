@@ -23,8 +23,8 @@ La raíz de esta carpeta es un proyecto PlatformIO. La extensión recomendada es
 
 Entornos disponibles:
 
-- `nanoatmega328`: Nano con bootloader antiguo, entorno predeterminado.
-- `nanoatmega328new`: Nano con bootloader nuevo.
+- `nanoatmega328new`: Nano con bootloader nuevo, detectado y usado en COM3; es el entorno predeterminado.
+- `nanoatmega328`: alternativa para Nano con bootloader antiguo.
 
 Comandos:
 
@@ -34,7 +34,15 @@ pio run --target upload --upload-port COM3
 pio device monitor --port COM3 --baud 115200
 ```
 
-La dependencia `SwitecX25` procede del repositorio original de Clearwater Software.
+La dependencia `SwitecX25` procede del repositorio original de Clearwater Software. Las compilaciones y bibliotecas descargadas se guardan bajo `%LOCALAPPDATA%/PlatformIO/T2gauges`, fuera de la carpeta sincronizada por Nextcloud.
+
+## Verificación en hardware
+
+El firmware fue compilado con PlatformIO Core 6.2.0, cargado y verificado en el Nano de `COM3` usando el bootloader nuevo. La prueba serie `3500 115` devolvió:
+
+```text
+Objetivo: RPM=3500 (pasos=420)  TEMP=115 C (pasos=252)
+```
 
 ## Seguridad
 
