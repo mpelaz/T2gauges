@@ -1,14 +1,14 @@
 # Memoria del proyecto tacho
 
-Este archivo conserva preferencias, decisiones y contexto duradero para el proyecto **tacho** en Antigravity.
+Este archivo conserva preferencias, decisiones y contexto duradero para el proyecto **tacho** en Codex.
 
 ## Preferencias y entorno
 
 - La comunicacion habitual con el usuario es en espanol.
-- La carpeta compartida por Nextcloud para Antigravity es `D:\Nubifica.me\Privado\iA\Antigravity`, y este proyecto vive en `D:\Nubifica.me\Privado\iA\Antigravity\Tacho`.
+- La carpeta compartida por Nextcloud para Codex es `D:\Nubifica.me\Privado\iA\OpenAi`, y este proyecto vive en `D:\Nubifica.me\Privado\iA\OpenAi\Tacho`.
 - Esta ubicacion se reserva para configuracion (`AGENTS.md`), memoria (`MEMORY.md`), documentacion, especificaciones y entregables finales.
 - Los temporales, clones Git, worktrees, dependencias y compilaciones deben realizarse en una carpeta local fuera de Nextcloud.
-- El material historico de Arduino (sketches de 2021 y borradores previos) esta archivado en `antiguos/`.
+- El material histórico de Arduino evaluado se conserva selectivamente en `antiguos/`; su inventario y utilidad están documentados en `LEGADO.md`.
 
 ## Contexto del proyecto (requisitos confirmados)
 
@@ -25,7 +25,8 @@ Este archivo conserva preferencias, decisiones y contexto duradero para el proye
 - **Protocolo elegido**: **Bus CAN** sobre 2 hilos de la manguera (a baja/media velocidad, ej. 125 kbps, con terminacion de 120 ohm; posibilidad de sumar mas nodos en el futuro).
 - **Sensor culata**: Termopar tipo K con modulo **MAX6675** (5 pines SPI: `VCC, GND, SCK, CS, SO`, 5 V nativo).
 - **Sensores de aceite (temperatura varilla y presion)**: Sensores automotrices resistivos de 1 hilo a masa del bloque motor compatibles con relojes VDO (actualmente conectados a relojes analogicos VDO; pendiente confirmar si se dejan en paralelo o se desconectan).
-- **Arduino conectado en COM3**: Verificado el `2026-12-01` con `TachoTempCombo2.ino` cargado (salida serie a 9600 bps).
+- **Arduino conectado en COM3**: Verificado el `2026-12-01` con `TachoTempCombo2.ino` cargado. La identificación es inequívoca por su salida a 9600 bps: `Loop Start RPM`, `Calculando rpm_val`, `RPM within range` y `End of first loop`.
+- **Firmware interactivo actual**: `src/main.cpp`, proyecto PlatformIO en la raíz. El Nano recibe por serie `RPM TEMPERATURA_C` (por ejemplo, `3500 115`) y posiciona el X25 principal en la escala `0–7000 RPM` / `0–840` pasos y el secundario en la escala VDO no lineal `0–150 °C` / `0–360` pasos. Es una prueba de agujas; todavía no captura sensores reales.
 - **Entregable PCB Nodo Motor (`v1.0`)**: Generado en `hardware/nodo-motor-pcb/` (`100 × 80 mm`, 2 capas, Gerbers RS-274X + Excellon `.drl` + `tacho-motor-gerbers.zip`, 0 errores DRC, separacion minima 0.272 mm). Incluye 12 bornas `5.08 mm` + `MAX6675` en borde inferior, `EXP` de 8 pines, `JP_RLY` (12V constante vs llave) y zocalo dual `R-78E5.0` / `BUCK_OPT`.
 - **Requisitos pendientes de diseno por pasos**:
   1. Analisis de escenarios, protocolos y circuito + PCB del nodo motor *(completado)*.
@@ -42,3 +43,4 @@ Este archivo conserva preferencias, decisiones y contexto duradero para el proye
 | 2026-11-17 | Usar carpeta compartida en Nextcloud como archivo de configuracion, memoria y resultados finales. | Compartir contexto persistente entre escritorios mediante Nextcloud. |
 | 2026-12-01 | Adaptar `AGENTS.md` y `MEMORY.md` desde la configuracion previa de Codex/ChatGPT y Claude a Antigravity para el proyecto `tacho`. | Usar las rutas, herramientas y convenciones nativas de Antigravity. |
 | 2026-12-01 | Registrar requisitos reales del hardware en la VW T2 (2x X25 + OLED tras aguja secundaria + 4 sensores traseros + par de cables existente). | Establecer base para disenar arquitectura y protocolo paso a paso. |
+| 2026-12-01 | Adaptar la copia de Antigravity al entorno Codex, inventariar `antiguos/` y retirar ejemplos duplicados o ajenos al diseño actual. | Mantener sólo referencias verificables y reducir ruido antes de crear el firmware nuevo. |
