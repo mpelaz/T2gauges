@@ -326,8 +326,8 @@ void setup() {
   pinMode(Config::RPM_INPUT_PIN, INPUT_PULLUP);
   pinMode(Config::OIL_TEMPERATURE_PIN, INPUT);
 
-  runAbbreviatedStartupReset();
   configureOilTemperatureSpeed();
+  runAbbreviatedStartupReset();
 
   attachInterrupt(
       digitalPinToInterrupt(Config::RPM_INPUT_PIN),
