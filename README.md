@@ -10,16 +10,44 @@ La rama `como_rpm_oiltemp_v1` controla:
 - Aguja secundaria: temperatura de aceite VDO `0–150 °C` en `0–120°` (`0–360` pasos), usando la geometría histórica no lineal del cuadro.
 - D2: flancos acondicionados por el optoacoplador conectado a `BOB-`.
 - A0: divisor resistivo del emisor VDO de un hilo a masa.
+- A1: medida del positivo constante de batería.
+- A2: detección analógica del positivo bajo contacto.
+- D3: retención de alimentación, activa en nivel alto.
+- D12: LED naranja desde `5500 RPM`.
+- D13: LED rojo desde `6000 RPM`.
 
-La bobina de un motor de cuatro cilindros con distribuidor produce dos pulsos por vuelta de cigüeñal. La ausencia de pulsos durante 1,5 segundos se interpreta como motor apagado y ordena cero a ambas agujas.
+La bobina de un motor de cuatro cilindros con distribuidor produce dos pulsos por vuelta de cigüeñal. Si faltan pulsos durante 1,5 segundos, sólo el tacómetro vuelve a cero: la temperatura continúa visible mientras haya contacto. Las dos agujas se aparcan únicamente cuando desaparece `12VK`.
 
 El X25 de temperatura utiliza una tabla de aceleración diez veces más lenta que la de RPM. No es sólo filtrado de datos: su velocidad mecánica también queda limitada a una décima parte.
+
+Los LED tienen histéresis para evitar parpadeos: naranja `ON 5500 / OFF 5300 RPM` y rojo `ON 6000 / OFF 5800 RPM`. Por encima de 6000 permanecen encendidos ambos.
 
 ## Reset inicial abreviado
 
 El arranque presupone que el apagado anterior dejó las agujas en cero. No golpea el tope al principio: barre simultáneamente hasta `6500 RPM` y `150 °C`, y después ejecuta una única puesta a cero contra los topes.
 
-Para que el retorno al apagar llegue a completarse, el Nano y los X25 deben conservar alimentación durante el movimiento. El software no puede mover las agujas después de perder físicamente los 5 V; el circuito de retención sigue siendo un requisito de hardware.
+## Contacto, retención y consumo en reposo
+
+El Nano no debe quedar alimentado permanentemente. La solución prevista es un interruptor electrónico de lado alto entre `12VC` y el regulador de 5 V:
+
+1. Un MOSFET P de automoción queda normalmente apagado mediante una resistencia de puerta a `12VC`.
+2. `12VK` activa un transistor que baja la puerta y enciende el regulador al dar contacto.
+3. D3 activa un segundo transistor en paralelo y conserva la alimentación mientras se aparcan las agujas.
+4. Cuando A2 confirma contacto ausente durante 100 ms, el firmware ordena ambas agujas a cero.
+5. Cuando ambos X25 terminan —o tras un límite de 6 segundos— D3 pasa a nivel bajo y el MOSFET corta completamente el Nano y el regulador.
+6. Si vuelve el contacto durante el aparcado, el apagado se cancela.
+
+El divisor permanente de batería propuesto es `470 kΩ / 100 kΩ`: consume aproximadamente `21 µA` a 12 V y `25 µA` a 14,4 V. A1 necesita un condensador de `100 nF` a masa, situado junto al Nano, porque la impedancia equivalente es alta. Debe añadirse protección contra transitorios; el divisor por sí solo no soporta un *load dump*.
+
+El divisor de contacto propuesto es `100 kΩ / 33 kΩ`. Sólo consume corriente con el contacto puesto —unos `108 µA` a 14,4 V— y permite aplicar histéresis: contacto presente por encima de 8 V y ausente por debajo de 4 V.
+
+Con el MOSFET apagado, el consumo permanente queda limitado principalmente al divisor de batería y a fugas de los semiconductores. Dejar el Nano encendido o dormido no es la opción prevista: la placa completa incluye elementos que impiden alcanzar el consumo ultrabajo del microcontrolador desnudo.
+
+## Tensión de batería
+
+El firmware muestra `Vbat` por el puerto serie y la filtra lentamente. El dato queda disponible para futuros sensores alimentados desde batería.
+
+El emisor VDO actual debe alimentarse desde los 5 V regulados y medirse con la misma referencia ADC; así es una medida ratiométrica y, en principio, no necesita compensación por tensión de batería. No se aplicará ninguna corrección automática hasta conocer el circuito real de cada sensor.
 
 ## Calibración VDO
 
@@ -51,5 +79,6 @@ Las compilaciones y bibliotecas se guardan bajo `%LOCALAPPDATA%/PlatformIO/T2gau
 - No conectar el terminal negativo de la bobina directamente al Nano.
 - La señal real debe pasar por el acondicionamiento y optoacoplador de `BOB-`.
 - Confirmar el divisor de A0 antes de validar grados reales.
-- Verificar que la reserva de alimentación permite aparcar ambas agujas.
+- Construir y verificar la etapa MOSFET de retención antes de probar el apagado real.
+- Añadir resistencia limitadora a cada LED externo (`330–680 Ω`, según brillo y LED).
 - La rama anterior `combo_test_serial` sí fue probada en COM3; esta versión debe compilarse y probarse en banco antes de conectarla a la bobina real.

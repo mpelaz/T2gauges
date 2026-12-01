@@ -1,13 +1,13 @@
 /*
  * T2gauges - tacometro y temperatura de aceite
  *
- * Hardware asumido:
- *   D2: salida logica del optoacoplador conectado a BOB-.
- *   A0: divisor resistivo del sensor VDO de temperatura de aceite.
- *   D4..D7: X25 principal (RPM).
- *   D11,D10,D9,D8: X25 secundario (temperatura, giro invertido).
- *
- * No conectar nunca el negativo de la bobina directamente a D2.
+ * D2  <- salida logica del optoacoplador de BOB-
+ * D3  -> retencion de alimentacion (HIGH = mantener encendido)
+ * D12 -> LED naranja, aviso desde 5500 RPM
+ * D13 -> LED rojo, aviso desde 6000 RPM
+ * A0  <- divisor del emisor VDO de temperatura
+ * A1  <- divisor de tension de bateria permanente
+ * A2  <- divisor de +12 V bajo contacto
  */
 
 #include <Arduino.h>
@@ -18,13 +18,23 @@ namespace Config {
 constexpr uint32_t SERIAL_BAUD_RATE = 115200UL;
 
 constexpr uint8_t RPM_INPUT_PIN = 2;
+constexpr uint8_t POWER_HOLD_PIN = 3;
+constexpr uint8_t ORANGE_LED_PIN = 12;
+constexpr uint8_t RED_LED_PIN = 13;
 constexpr uint8_t OIL_TEMPERATURE_PIN = A0;
-constexpr uint8_t RPM_PULSES_PER_REVOLUTION = 2;
+constexpr uint8_t BATTERY_VOLTAGE_PIN = A1;
+constexpr uint8_t IGNITION_VOLTAGE_PIN = A2;
 
+constexpr uint8_t RPM_PULSES_PER_REVOLUTION = 2;
 constexpr uint32_t RPM_MIN_PULSE_PERIOD_US = 2000UL;
-constexpr uint32_t ENGINE_OFF_TIMEOUT_US = 1500000UL;
+constexpr uint32_t RPM_SIGNAL_TIMEOUT_US = 1500000UL;
 constexpr uint16_t RPM_UPDATE_INTERVAL_MS = 20;
 constexpr float RPM_FILTER_ALPHA = 0.30F;
+
+constexpr uint16_t ORANGE_LED_ON_RPM = 5500;
+constexpr uint16_t ORANGE_LED_OFF_RPM = 5300;
+constexpr uint16_t RED_LED_ON_RPM = 6000;
+constexpr uint16_t RED_LED_OFF_RPM = 5800;
 
 // X25/X27: tres pasos por grado.
 constexpr uint16_t TACHOMETER_MOTOR_STEPS = 315U * 3U;
@@ -36,13 +46,27 @@ constexpr uint16_t STARTUP_SWEEP_RPM = 6500;
 constexpr uint16_t TEMPERATURE_MOTOR_STEPS = 361;
 constexpr uint16_t TEMPERATURE_MAX_C = 150;
 constexpr uint16_t TEMPERATURE_SCALE_STEPS = 360;
-
 constexpr uint8_t TEMPERATURE_SAMPLE_COUNT = 32;
 constexpr uint16_t TEMPERATURE_SAMPLE_INTERVAL_MS = 20;
 constexpr uint8_t TEMPERATURE_FILTER_DIVISOR = 8;
-
 constexpr uint16_t SENSOR_SHORT_ADC = 5;
 constexpr uint16_t SENSOR_OPEN_ADC = 1000;
+
+// Divisores propuestos. Todas las resistencias estan expresadas en ohmios.
+constexpr float ADC_REFERENCE_VOLTAGE = 5.000F;
+constexpr float BATTERY_DIVIDER_HIGH_OHMS = 470000.0F;
+constexpr float BATTERY_DIVIDER_LOW_OHMS = 100000.0F;
+constexpr float IGNITION_DIVIDER_HIGH_OHMS = 100000.0F;
+constexpr float IGNITION_DIVIDER_LOW_OHMS = 33000.0F;
+
+constexpr float IGNITION_ON_THRESHOLD_V = 8.0F;
+constexpr float IGNITION_OFF_THRESHOLD_V = 4.0F;
+constexpr uint16_t IGNITION_SAMPLE_INTERVAL_MS = 20;
+constexpr uint16_t IGNITION_DEBOUNCE_MS = 100;
+constexpr uint16_t BATTERY_SAMPLE_INTERVAL_MS = 1000;
+constexpr uint8_t VOLTAGE_SAMPLE_COUNT = 8;
+
+constexpr uint16_t SHUTDOWN_MAX_PARK_TIME_MS = 6000;
 constexpr uint16_t DIAGNOSTIC_INTERVAL_MS = 500;
 
 }  // namespace Config
@@ -53,7 +77,6 @@ SwitecX25 oilTemperatureGauge(
     11, 10, 9, 8);
 
 // Misma aceleracion de la libreria, con todos los retardos x10.
-// Esto limita fisicamente el movimiento de temperatura a 1/10 de RPM.
 unsigned short OIL_TEMPERATURE_ACCEL_TABLE[][2] = {
     {20, 30000},
     {50, 15000},
@@ -65,7 +88,6 @@ constexpr uint8_t OIL_TEMPERATURE_ACCEL_TABLE_SIZE =
     sizeof(OIL_TEMPERATURE_ACCEL_TABLE) /
     sizeof(OIL_TEMPERATURE_ACCEL_TABLE[0]);
 
-// Geometria no lineal de la esfera VDO conservada del cuadro probado.
 constexpr uint8_t TEMPERATURE_SCALE_POINT_COUNT = 19;
 const uint16_t TEMPERATURE_SCALE_C[TEMPERATURE_SCALE_POINT_COUNT] = {
     0, 40, 60, 70, 75, 80, 85, 90, 95, 100,
@@ -75,8 +97,6 @@ const uint16_t TEMPERATURE_SCALE_POSITION[TEMPERATURE_SCALE_POINT_COUNT] = {
     213, 231, 252, 270, 282, 294, 300, 312, 360};
 
 // Calibracion ADC historica del emisor VDO de un hilo a masa.
-// Los puntos 0..140 C proceden del firmware probado; 150 C prolonga
-// la misma curva del tramo alto. Debe validarse con el divisor definitivo.
 constexpr uint8_t VDO_CALIBRATION_POINT_COUNT = 19;
 const uint16_t VDO_ADC[VDO_CALIBRATION_POINT_COUNT] = {
     49, 67, 76, 85, 94, 105, 119, 134, 152, 171,
@@ -85,16 +105,34 @@ const uint16_t VDO_TEMPERATURE_C[VDO_CALIBRATION_POINT_COUNT] = {
     150, 140, 135, 130, 125, 120, 115, 110, 105, 100,
     95, 90, 85, 80, 75, 70, 60, 40, 0};
 
+enum class PowerState : uint8_t {
+  Running,
+  Parking,
+  Released,
+};
+
 volatile uint32_t lastAcceptedPulseUs = 0;
 volatile uint32_t lastPulsePeriodUs = 0;
 
-bool engineRunning = false;
+PowerState powerState = PowerState::Running;
+bool ignitionOn = false;
+bool ignitionCandidate = false;
+bool rpmSignalPresent = false;
 bool sensorFault = false;
+bool orangeLedOn = false;
+bool redLedOn = false;
+
 float filteredRpm = 0.0F;
+float batteryVoltage = 0.0F;
+float ignitionVoltage = 0.0F;
 uint16_t oilTemperatureC = 0;
 uint16_t filteredTemperatureAdc = 0;
 
+uint32_t ignitionCandidateSinceMs = 0;
+uint32_t shutdownStartedMs = 0;
 uint32_t lastRpmUpdateMs = 0;
+uint32_t lastIgnitionSampleMs = 0;
+uint32_t lastBatterySampleMs = 0;
 uint32_t lastTemperatureSampleMs = 0;
 uint32_t temperatureSampleSum = 0;
 uint8_t temperatureSampleCount = 0;
@@ -113,18 +151,35 @@ void onRpmPulse() {
   }
 
   const uint32_t elapsedUs = nowUs - previousPulseUs;
-  if (elapsedUs > Config::ENGINE_OFF_TIMEOUT_US) {
+  if (elapsedUs > Config::RPM_SIGNAL_TIMEOUT_US) {
     lastAcceptedPulseUs = nowUs;
     lastPulsePeriodUs = 0;
     return;
   }
-
   if (elapsedUs < Config::RPM_MIN_PULSE_PERIOD_US) {
     return;
   }
 
   lastPulsePeriodUs = elapsedUs;
   lastAcceptedPulseUs = nowUs;
+}
+
+uint16_t readAnalogAverage(uint8_t pin, uint8_t sampleCount) {
+  analogRead(pin);  // Descarta la primera conversion tras cambiar el multiplexor.
+  uint32_t sum = 0;
+  for (uint8_t sample = 0; sample < sampleCount; ++sample) {
+    sum += analogRead(pin);
+  }
+  return sum / sampleCount;
+}
+
+float dividerInputVoltage(
+    uint16_t adc,
+    float resistorHigh,
+    float resistorLow) {
+  const float adcVoltage =
+      static_cast<float>(adc) * Config::ADC_REFERENCE_VOLTAGE / 1023.0F;
+  return adcVoltage * (resistorHigh + resistorLow) / resistorLow;
 }
 
 uint16_t rpmToSteps(uint16_t rpm) {
@@ -160,9 +215,7 @@ uint16_t temperatureToSteps(uint16_t temperatureC) {
 }
 
 uint16_t adcToTemperature(uint16_t adc) {
-  if (adc <= VDO_ADC[0]) {
-    return VDO_TEMPERATURE_C[0];
-  }
+  if (adc <= VDO_ADC[0]) return VDO_TEMPERATURE_C[0];
   if (adc >= VDO_ADC[VDO_CALIBRATION_POINT_COUNT - 1]) {
     return VDO_TEMPERATURE_C[VDO_CALIBRATION_POINT_COUNT - 1];
   }
@@ -183,17 +236,136 @@ uint16_t adcToTemperature(uint16_t adc) {
   return 0;
 }
 
-void parkGauges() {
-  filteredRpm = 0.0F;
-  tachometer.setPosition(0);
-  oilTemperatureGauge.setPosition(0);
+void setWarningLedsOff() {
+  orangeLedOn = false;
+  redLedOn = false;
+  digitalWrite(Config::ORANGE_LED_PIN, LOW);
+  digitalWrite(Config::RED_LED_PIN, LOW);
 }
 
-void updateRpmAndEngineState() {
-  const uint32_t nowMs = millis();
-  if ((nowMs - lastRpmUpdateMs) < Config::RPM_UPDATE_INTERVAL_MS) {
+void updateWarningLeds(uint16_t rpm) {
+  if (!rpmSignalPresent || powerState != PowerState::Running) {
+    setWarningLedsOff();
     return;
   }
+
+  if (!orangeLedOn && rpm >= Config::ORANGE_LED_ON_RPM) {
+    orangeLedOn = true;
+  } else if (orangeLedOn && rpm < Config::ORANGE_LED_OFF_RPM) {
+    orangeLedOn = false;
+  }
+
+  if (!redLedOn && rpm >= Config::RED_LED_ON_RPM) {
+    redLedOn = true;
+  } else if (redLedOn && rpm < Config::RED_LED_OFF_RPM) {
+    redLedOn = false;
+  }
+
+  digitalWrite(Config::ORANGE_LED_PIN, orangeLedOn ? HIGH : LOW);
+  digitalWrite(Config::RED_LED_PIN, redLedOn ? HIGH : LOW);
+}
+
+void parkGauges() {
+  filteredRpm = 0.0F;
+  rpmSignalPresent = false;
+  tachometer.setPosition(0);
+  oilTemperatureGauge.setPosition(0);
+  setWarningLedsOff();
+}
+
+void beginShutdown() {
+  if (powerState != PowerState::Running) return;
+  powerState = PowerState::Parking;
+  shutdownStartedMs = millis();
+  parkGauges();
+  Serial.println(F("Contacto OFF: aparcando agujas"));
+}
+
+void cancelShutdown() {
+  digitalWrite(Config::POWER_HOLD_PIN, HIGH);
+  powerState = PowerState::Running;
+  Serial.println(F("Contacto ON: apagado cancelado"));
+}
+
+void servicePowerState() {
+  if (ignitionOn && powerState != PowerState::Running) {
+    cancelShutdown();
+    return;
+  }
+
+  if (powerState != PowerState::Parking) return;
+
+  const bool parked = tachometer.stopped && oilTemperatureGauge.stopped;
+  const bool timedOut =
+      (millis() - shutdownStartedMs) >= Config::SHUTDOWN_MAX_PARK_TIME_MS;
+  if (parked || timedOut) {
+    Serial.println(parked
+        ? F("Agujas aparcadas: liberando alimentacion")
+        : F("Timeout de aparcado: liberando alimentacion"));
+    Serial.flush();
+    powerState = PowerState::Released;
+    digitalWrite(Config::POWER_HOLD_PIN, LOW);
+  }
+}
+
+void updateIgnitionState() {
+  const uint32_t nowMs = millis();
+  if ((nowMs - lastIgnitionSampleMs) < Config::IGNITION_SAMPLE_INTERVAL_MS) {
+    return;
+  }
+  lastIgnitionSampleMs = nowMs;
+
+  const uint16_t adc = readAnalogAverage(
+      Config::IGNITION_VOLTAGE_PIN,
+      Config::VOLTAGE_SAMPLE_COUNT);
+  ignitionVoltage = dividerInputVoltage(
+      adc,
+      Config::IGNITION_DIVIDER_HIGH_OHMS,
+      Config::IGNITION_DIVIDER_LOW_OHMS);
+
+  const bool observedOn = ignitionOn
+      ? ignitionVoltage > Config::IGNITION_OFF_THRESHOLD_V
+      : ignitionVoltage >= Config::IGNITION_ON_THRESHOLD_V;
+
+  if (observedOn != ignitionCandidate) {
+    ignitionCandidate = observedOn;
+    ignitionCandidateSinceMs = nowMs;
+    return;
+  }
+
+  if (ignitionCandidate != ignitionOn &&
+      (nowMs - ignitionCandidateSinceMs) >= Config::IGNITION_DEBOUNCE_MS) {
+    ignitionOn = ignitionCandidate;
+    if (ignitionOn) {
+      cancelShutdown();
+    } else {
+      beginShutdown();
+    }
+  }
+}
+
+void updateBatteryVoltage() {
+  const uint32_t nowMs = millis();
+  if ((nowMs - lastBatterySampleMs) < Config::BATTERY_SAMPLE_INTERVAL_MS) {
+    return;
+  }
+  lastBatterySampleMs = nowMs;
+
+  const uint16_t adc = readAnalogAverage(
+      Config::BATTERY_VOLTAGE_PIN,
+      Config::VOLTAGE_SAMPLE_COUNT);
+  const float measured = dividerInputVoltage(
+      adc,
+      Config::BATTERY_DIVIDER_HIGH_OHMS,
+      Config::BATTERY_DIVIDER_LOW_OHMS);
+  batteryVoltage = batteryVoltage == 0.0F
+      ? measured
+      : batteryVoltage + 0.20F * (measured - batteryVoltage);
+}
+
+void updateRpm() {
+  const uint32_t nowMs = millis();
+  if ((nowMs - lastRpmUpdateMs) < Config::RPM_UPDATE_INTERVAL_MS) return;
   lastRpmUpdateMs = nowMs;
 
   uint32_t pulseUs;
@@ -204,47 +376,39 @@ void updateRpmAndEngineState() {
   interrupts();
 
   const uint32_t nowUs = micros();
-  const bool validSignal = pulseUs != 0 && periodUs != 0 &&
-      (nowUs - pulseUs) <= Config::ENGINE_OFF_TIMEOUT_US;
-  if (!validSignal) {
-    if (engineRunning) {
-      engineRunning = false;
-      parkGauges();
-      Serial.println(F("Motor parado: agujas a cero"));
-    }
+  rpmSignalPresent = pulseUs != 0 && periodUs != 0 &&
+      (nowUs - pulseUs) <= Config::RPM_SIGNAL_TIMEOUT_US;
+
+  if (!rpmSignalPresent) {
+    // Un calado pone RPM a cero, pero no toca la temperatura de aceite.
+    filteredRpm = 0.0F;
+    tachometer.setPosition(0);
+    updateWarningLeds(0);
     return;
   }
 
   float rpm = 60000000.0F /
       (static_cast<float>(periodUs) * Config::RPM_PULSES_PER_REVOLUTION);
-  if (rpm > Config::TACHOMETER_MAX_RPM) {
-    rpm = Config::TACHOMETER_MAX_RPM;
-  }
+  if (rpm > Config::TACHOMETER_MAX_RPM) rpm = Config::TACHOMETER_MAX_RPM;
 
-  if (!engineRunning || filteredRpm == 0.0F) {
-    filteredRpm = rpm;
-    engineRunning = true;
-    Serial.println(F("Motor en marcha"));
-  } else {
-    filteredRpm += Config::RPM_FILTER_ALPHA * (rpm - filteredRpm);
-  }
-  tachometer.setPosition(
-      rpmToSteps(static_cast<uint16_t>(filteredRpm + 0.5F)));
+  filteredRpm = filteredRpm == 0.0F
+      ? rpm
+      : filteredRpm + Config::RPM_FILTER_ALPHA * (rpm - filteredRpm);
+  const uint16_t displayedRpm = static_cast<uint16_t>(filteredRpm + 0.5F);
+  tachometer.setPosition(rpmToSteps(displayedRpm));
+  updateWarningLeds(displayedRpm);
 }
 
 void updateOilTemperature() {
   const uint32_t nowMs = millis();
   if ((nowMs - lastTemperatureSampleMs) <
-      Config::TEMPERATURE_SAMPLE_INTERVAL_MS) {
-    return;
-  }
+      Config::TEMPERATURE_SAMPLE_INTERVAL_MS) return;
   lastTemperatureSampleMs = nowMs;
 
+  analogRead(Config::OIL_TEMPERATURE_PIN);
   temperatureSampleSum += analogRead(Config::OIL_TEMPERATURE_PIN);
   ++temperatureSampleCount;
-  if (temperatureSampleCount < Config::TEMPERATURE_SAMPLE_COUNT) {
-    return;
-  }
+  if (temperatureSampleCount < Config::TEMPERATURE_SAMPLE_COUNT) return;
 
   const uint16_t averageAdc =
       temperatureSampleSum / Config::TEMPERATURE_SAMPLE_COUNT;
@@ -265,54 +429,31 @@ void updateOilTemperature() {
       static_cast<uint16_t>((filteredTemperatureAdcQ8 + 128) >> 8);
   sensorFault = filteredTemperatureAdc <= Config::SENSOR_SHORT_ADC ||
                 filteredTemperatureAdc >= Config::SENSOR_OPEN_ADC;
-
-  if (!engineRunning) {
-    return;
-  }
-
-  if (sensorFault) {
-    oilTemperatureC = Config::TEMPERATURE_MAX_C;
-  } else {
-    oilTemperatureC = adcToTemperature(filteredTemperatureAdc);
-  }
+  oilTemperatureC = sensorFault
+      ? Config::TEMPERATURE_MAX_C
+      : adcToTemperature(filteredTemperatureAdc);
   oilTemperatureGauge.setPosition(temperatureToSteps(oilTemperatureC));
 }
 
 void printDiagnostics() {
   const uint32_t nowMs = millis();
-  if ((nowMs - lastDiagnosticMs) < Config::DIAGNOSTIC_INTERVAL_MS) {
-    return;
-  }
+  if ((nowMs - lastDiagnosticMs) < Config::DIAGNOSTIC_INTERVAL_MS) return;
   lastDiagnosticMs = nowMs;
 
-  Serial.print(F("motor="));
-  Serial.print(engineRunning ? F("ON") : F("OFF"));
+  Serial.print(F("contacto="));
+  Serial.print(ignitionOn ? F("ON") : F("OFF"));
+  Serial.print(F(" Vbat="));
+  Serial.print(batteryVoltage, 2);
+  Serial.print(F(" Vign="));
+  Serial.print(ignitionVoltage, 2);
   Serial.print(F(" rpm="));
   Serial.print(filteredRpm, 0);
   Serial.print(F(" temp_adc="));
   Serial.print(filteredTemperatureAdc);
   Serial.print(F(" temp_C="));
   Serial.print(oilTemperatureC);
-  if (sensorFault) {
-    Serial.print(F(" SENSOR_FAULT"));
-  }
+  if (sensorFault) Serial.print(F(" SENSOR_FAULT"));
   Serial.println();
-}
-
-void runAbbreviatedStartupReset() {
-  // El apagado anterior debe haber dejado ambas agujas en cero.
-  // No se golpean los topes al inicio: primero se hace el barrido.
-  tachometer.setPosition(rpmToSteps(Config::STARTUP_SWEEP_RPM));
-  oilTemperatureGauge.setPosition(Config::TEMPERATURE_SCALE_STEPS);
-
-  while (!tachometer.stopped || !oilTemperatureGauge.stopped) {
-    tachometer.update();
-    oilTemperatureGauge.update();
-  }
-
-  // El unico contacto con el tope cero sucede al terminar el barrido.
-  tachometer.zero();
-  oilTemperatureGauge.zero();
 }
 
 void configureOilTemperatureSpeed() {
@@ -321,13 +462,48 @@ void configureOilTemperatureSpeed() {
       OIL_TEMPERATURE_ACCEL_TABLE[OIL_TEMPERATURE_ACCEL_TABLE_SIZE - 1][0];
 }
 
+void runAbbreviatedStartupReset() {
+  tachometer.setPosition(rpmToSteps(Config::STARTUP_SWEEP_RPM));
+  oilTemperatureGauge.setPosition(Config::TEMPERATURE_SCALE_STEPS);
+  while (!tachometer.stopped || !oilTemperatureGauge.stopped) {
+    tachometer.update();
+    oilTemperatureGauge.update();
+  }
+  tachometer.zero();
+  oilTemperatureGauge.zero();
+}
+
 void setup() {
-  Serial.begin(Config::SERIAL_BAUD_RATE);
+  // Debe ser la primera salida: el contacto arranca el circuito y D3 lo retiene.
+  pinMode(Config::POWER_HOLD_PIN, OUTPUT);
+  digitalWrite(Config::POWER_HOLD_PIN, HIGH);
+
+  pinMode(Config::ORANGE_LED_PIN, OUTPUT);
+  pinMode(Config::RED_LED_PIN, OUTPUT);
+  setWarningLedsOff();
+
   pinMode(Config::RPM_INPUT_PIN, INPUT_PULLUP);
   pinMode(Config::OIL_TEMPERATURE_PIN, INPUT);
+  pinMode(Config::BATTERY_VOLTAGE_PIN, INPUT);
+  pinMode(Config::IGNITION_VOLTAGE_PIN, INPUT);
+  Serial.begin(Config::SERIAL_BAUD_RATE);
+
+  ignitionVoltage = dividerInputVoltage(
+      readAnalogAverage(
+          Config::IGNITION_VOLTAGE_PIN,
+          Config::VOLTAGE_SAMPLE_COUNT),
+      Config::IGNITION_DIVIDER_HIGH_OHMS,
+      Config::IGNITION_DIVIDER_LOW_OHMS);
+  ignitionOn = ignitionVoltage >= Config::IGNITION_ON_THRESHOLD_V;
+  ignitionCandidate = ignitionOn;
+  ignitionCandidateSinceMs = millis();
 
   configureOilTemperatureSpeed();
-  runAbbreviatedStartupReset();
+  if (ignitionOn) {
+    runAbbreviatedStartupReset();
+  } else {
+    beginShutdown();
+  }
 
   attachInterrupt(
       digitalPinToInterrupt(Config::RPM_INPUT_PIN),
@@ -335,15 +511,22 @@ void setup() {
       RISING);
 
   Serial.println();
-  Serial.println(F("T2gauges: RPM por opto + temperatura VDO"));
-  Serial.println(F("Barrido: 6500 RPM / 150 C; retorno contra cero"));
-  Serial.println(F("Prioridad mecanica RPM:TEMP = 10:1"));
+  Serial.println(F("T2gauges: RPM, VDO, contacto y bateria"));
+  Serial.println(F("Avisos RPM: naranja 5500 / rojo 6000"));
 }
 
 void loop() {
   tachometer.update();
   oilTemperatureGauge.update();
-  updateRpmAndEngineState();
-  updateOilTemperature();
+
+  updateIgnitionState();
+  updateBatteryVoltage();
+
+  if (powerState == PowerState::Running) {
+    updateRpm();
+    updateOilTemperature();
+  }
+
+  servicePowerState();
   printDiagnostics();
 }
