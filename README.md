@@ -18,13 +18,13 @@ La rama `como_rpm_oiltemp_v1` controla:
 
 La bobina de un motor de cuatro cilindros con distribuidor produce dos pulsos por vuelta de cigüeñal. Si faltan pulsos durante 1,5 segundos, sólo el tacómetro vuelve a cero: la temperatura continúa visible mientras haya contacto. Las dos agujas se aparcan únicamente cuando desaparece `12VK`.
 
-El X25 de temperatura utiliza una tabla de aceleración diez veces más lenta que la de RPM. No es sólo filtrado de datos: su velocidad mecánica también queda limitada a una décima parte.
+Después del reset inicial, el X25 de temperatura utiliza una tabla de aceleración diez veces más lenta que la de RPM. No es sólo filtrado de datos: durante el funcionamiento normal su velocidad mecánica también queda limitada a una décima parte.
 
 Los LED tienen histéresis para evitar parpadeos: naranja `ON 5500 / OFF 5300 RPM` y rojo `ON 6000 / OFF 5800 RPM`. Por encima de 6000 permanecen encendidos ambos.
 
 ## Reset inicial abreviado
 
-El arranque presupone que el apagado anterior dejó las agujas en cero. No golpea el tope al principio: barre simultáneamente hasta `6500 RPM` y `150 °C`, y después ejecuta una única puesta a cero contra los topes.
+El arranque presupone que el apagado anterior dejó las agujas en cero y no golpea los topes al principio. Conserva la secuencia y velocidad validadas en banco: lleva primero el tacómetro hasta `6500 RPM`, después la temperatura hasta el máximo visible de `150 °C`, sin tocar los topes superiores, y finalmente calibra el cero de ambas agujas contra sus topes. La relación de velocidad 10:1 se activa después de terminar este reset.
 
 ## Contacto, retención y consumo en reposo
 

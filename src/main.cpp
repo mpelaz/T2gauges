@@ -42,8 +42,8 @@ constexpr uint16_t TACHOMETER_MAX_RPM = 7000;
 constexpr uint16_t TACHOMETER_SCALE_STEPS = 280U * 3U;
 constexpr uint16_t STARTUP_SWEEP_RPM = 6500;
 
-// 361 posiciones permiten ordenar explicitamente la posicion 360.
-constexpr uint16_t TEMPERATURE_MOTOR_STEPS = 361;
+// Angulo visible original: 120 grados a tres pasos por grado.
+constexpr uint16_t TEMPERATURE_MOTOR_STEPS = 120U * 3U;
 constexpr uint16_t TEMPERATURE_MAX_C = 150;
 constexpr uint16_t TEMPERATURE_SCALE_STEPS = 360;
 constexpr uint8_t TEMPERATURE_SAMPLE_COUNT = 32;
@@ -465,10 +465,10 @@ void configureOilTemperatureSpeed() {
 void runAbbreviatedStartupReset() {
   tachometer.setPosition(rpmToSteps(Config::STARTUP_SWEEP_RPM));
   oilTemperatureGauge.setPosition(Config::TEMPERATURE_SCALE_STEPS);
-  while (!tachometer.stopped || !oilTemperatureGauge.stopped) {
-    tachometer.update();
-    oilTemperatureGauge.update();
-  }
+  tachometer.updateBlocking();
+  oilTemperatureGauge.updateBlocking();
+
+  // Los maximos quedan dentro del angulo visible; solo el cero toca tope.
   tachometer.zero();
   oilTemperatureGauge.zero();
 }
@@ -498,12 +498,13 @@ void setup() {
   ignitionCandidate = ignitionOn;
   ignitionCandidateSinceMs = millis();
 
-  configureOilTemperatureSpeed();
   if (ignitionOn) {
     runAbbreviatedStartupReset();
   } else {
     beginShutdown();
   }
+  // La relacion 10:1 se aplica al uso normal, despues del reset estandar.
+  configureOilTemperatureSpeed();
 
   attachInterrupt(
       digitalPinToInterrupt(Config::RPM_INPUT_PIN),
