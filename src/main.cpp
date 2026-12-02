@@ -26,10 +26,22 @@ constexpr uint8_t BATTERY_VOLTAGE_PIN = A1;
 constexpr uint8_t IGNITION_VOLTAGE_PIN = A2;
 
 constexpr uint8_t RPM_PULSES_PER_REVOLUTION = 2;
-constexpr uint32_t RPM_MIN_PULSE_PERIOD_US = 2000UL;
-constexpr uint32_t RPM_SIGNAL_TIMEOUT_US = 1500000UL;
-constexpr uint16_t RPM_UPDATE_INTERVAL_MS = 20;
-constexpr float RPM_FILTER_ALPHA = 0.30F;
+constexpr uint16_t RPM_ELECTRICAL_MAX_RPM = 12000;
+// Limite electrico deliberadamente por encima de la escala: 12.000 rpm.
+constexpr uint32_t RPM_MIN_PULSE_PERIOD_US =
+    60000000UL /
+    (static_cast<uint32_t>(RPM_ELECTRICAL_MAX_RPM) *
+     RPM_PULSES_PER_REVOLUTION);
+constexpr uint32_t RPM_REACQUIRE_GAP_US = 750000UL;
+constexpr uint32_t RPM_TIMEOUT_MIN_US = 250000UL;
+constexpr uint32_t RPM_TIMEOUT_MAX_US = 750000UL;
+constexpr uint8_t RPM_TIMEOUT_PERIODS = 4;
+// Margenes amplios: rechazan dobles pulsos, no aceleraciones reales.
+constexpr uint16_t RPM_VALIDATION_BASE_RPM = 600;
+constexpr uint16_t RPM_MAX_RISE_PER_SECOND = 20000;
+constexpr uint16_t RPM_MAX_FALL_PER_SECOND = 30000;
+constexpr uint16_t RPM_FAST_FILTER_THRESHOLD = 200;
+constexpr uint8_t TACHOMETER_POSITION_DEADBAND_STEPS = 2;
 
 constexpr uint16_t ORANGE_LED_ON_RPM = 5500;
 constexpr uint16_t ORANGE_LED_OFF_RPM = 5300;
@@ -68,6 +80,7 @@ constexpr uint8_t VOLTAGE_SAMPLE_COUNT = 8;
 
 constexpr uint16_t SHUTDOWN_MAX_PARK_TIME_MS = 6000;
 constexpr uint16_t DIAGNOSTIC_INTERVAL_MS = 500;
+constexpr bool ENABLE_PERIODIC_DIAGNOSTICS = false;
 
 }  // namespace Config
 
@@ -75,6 +88,19 @@ SwitecX25 tachometer(Config::TACHOMETER_MOTOR_STEPS, 4, 5, 6, 7);
 SwitecX25 oilTemperatureGauge(
     Config::TEMPERATURE_MOTOR_STEPS,
     11, 10, 9, 8);
+
+// Curva de uso normal del tacometro. El reset conserva la tabla estandar
+// validada. Los 500 us finales dan margen para seguir una subida real brusca
+// sin acercarnos al limite experimental de 400 us de la libreria.
+unsigned short TACHOMETER_ACCEL_TABLE[][2] = {
+    {12, 2000},
+    {30, 1000},
+    {60, 700},
+    {120, 550},
+    {240, 500},
+};
+constexpr uint8_t TACHOMETER_ACCEL_TABLE_SIZE =
+    sizeof(TACHOMETER_ACCEL_TABLE) / sizeof(TACHOMETER_ACCEL_TABLE[0]);
 
 // Misma aceleracion de la libreria, con todos los retardos x10.
 unsigned short OIL_TEMPERATURE_ACCEL_TABLE[][2] = {
@@ -113,6 +139,7 @@ enum class PowerState : uint8_t {
 
 volatile uint32_t lastAcceptedPulseUs = 0;
 volatile uint32_t lastPulsePeriodUs = 0;
+volatile uint8_t rpmPulseSequence = 0;
 
 PowerState powerState = PowerState::Running;
 bool ignitionOn = false;
@@ -122,7 +149,17 @@ bool sensorFault = false;
 bool orangeLedOn = false;
 bool redLedOn = false;
 
-float filteredRpm = 0.0F;
+uint32_t filteredRpmQ8 = 0;
+uint16_t displayedRpm = 0;
+uint16_t lastValidatedRawRpm = 0;
+uint16_t pendingCandidateRpm = 0;
+uint16_t tachometerTargetSteps = 0;
+uint32_t lastValidatedPulseUs = 0;
+uint32_t lastValidatedPeriodUs = 0;
+uint32_t pendingCandidatePulseUs = 0;
+uint8_t lastProcessedPulseSequence = 0;
+bool rpmFilterInitialized = false;
+bool pendingCandidateValid = false;
 float batteryVoltage = 0.0F;
 float ignitionVoltage = 0.0F;
 uint16_t oilTemperatureC = 0;
@@ -130,7 +167,6 @@ uint16_t filteredTemperatureAdc = 0;
 
 uint32_t ignitionCandidateSinceMs = 0;
 uint32_t shutdownStartedMs = 0;
-uint32_t lastRpmUpdateMs = 0;
 uint32_t lastIgnitionSampleMs = 0;
 uint32_t lastBatterySampleMs = 0;
 uint32_t lastTemperatureSampleMs = 0;
@@ -151,9 +187,10 @@ void onRpmPulse() {
   }
 
   const uint32_t elapsedUs = nowUs - previousPulseUs;
-  if (elapsedUs > Config::RPM_SIGNAL_TIMEOUT_US) {
+  if (elapsedUs > Config::RPM_REACQUIRE_GAP_US) {
     lastAcceptedPulseUs = nowUs;
     lastPulsePeriodUs = 0;
+    ++rpmPulseSequence;
     return;
   }
   if (elapsedUs < Config::RPM_MIN_PULSE_PERIOD_US) {
@@ -162,13 +199,21 @@ void onRpmPulse() {
 
   lastPulsePeriodUs = elapsedUs;
   lastAcceptedPulseUs = nowUs;
+  ++rpmPulseSequence;
+}
+
+void serviceGaugeMotors() {
+  tachometer.update();
+  oilTemperatureGauge.update();
 }
 
 uint16_t readAnalogAverage(uint8_t pin, uint8_t sampleCount) {
   analogRead(pin);  // Descarta la primera conversion tras cambiar el multiplexor.
+  serviceGaugeMotors();
   uint32_t sum = 0;
   for (uint8_t sample = 0; sample < sampleCount; ++sample) {
     sum += analogRead(pin);
+    serviceGaugeMotors();
   }
   return sum / sampleCount;
 }
@@ -266,8 +311,11 @@ void updateWarningLeds(uint16_t rpm) {
 }
 
 void parkGauges() {
-  filteredRpm = 0.0F;
+  filteredRpmQ8 = 0;
+  displayedRpm = 0;
+  rpmFilterInitialized = false;
   rpmSignalPresent = false;
+  tachometerTargetSteps = 0;
   tachometer.setPosition(0);
   oilTemperatureGauge.setPosition(0);
   setWarningLedsOff();
@@ -363,40 +411,145 @@ void updateBatteryVoltage() {
       : batteryVoltage + 0.20F * (measured - batteryVoltage);
 }
 
-void updateRpm() {
-  const uint32_t nowMs = millis();
-  if ((nowMs - lastRpmUpdateMs) < Config::RPM_UPDATE_INTERVAL_MS) return;
-  lastRpmUpdateMs = nowMs;
+uint32_t rpmSignalTimeoutUs() {
+  uint32_t timeoutUs = lastValidatedPeriodUs * Config::RPM_TIMEOUT_PERIODS;
+  if (timeoutUs < Config::RPM_TIMEOUT_MIN_US) {
+    return Config::RPM_TIMEOUT_MIN_US;
+  }
+  if (timeoutUs > Config::RPM_TIMEOUT_MAX_US) {
+    return Config::RPM_TIMEOUT_MAX_US;
+  }
+  return timeoutUs;
+}
 
+bool rpmChangeIsPlausible(
+    uint16_t previousRpm,
+    uint32_t previousPulseUs,
+    uint16_t rpm,
+    uint32_t pulseUs) {
+  if (previousRpm == 0 || previousPulseUs == 0) return true;
+
+  const uint16_t change = rpm > previousRpm
+      ? rpm - previousRpm
+      : previousRpm - rpm;
+  const uint16_t maxSlope = rpm >= previousRpm
+      ? Config::RPM_MAX_RISE_PER_SECOND
+      : Config::RPM_MAX_FALL_PER_SECOND;
+  const uint32_t elapsedMs = (pulseUs - previousPulseUs) / 1000UL;
+  const uint32_t allowedChange = Config::RPM_VALIDATION_BASE_RPM +
+      static_cast<uint32_t>(maxSlope) * elapsedMs / 1000UL;
+  return change <= allowedChange;
+}
+
+bool acceptRpmSample(uint16_t rawRpm, uint32_t pulseUs) {
+  if (rpmChangeIsPlausible(
+          lastValidatedRawRpm, lastValidatedPulseUs, rawRpm, pulseUs)) {
+    pendingCandidateValid = false;
+    return true;
+  }
+
+  // Un salto autentico (por ejemplo, un cambio de marcha) se confirma con
+  // el pulso siguiente. Un unico rebote de encendido no llega a la aguja.
+  if (pendingCandidateValid &&
+      rpmChangeIsPlausible(
+          pendingCandidateRpm,
+          pendingCandidatePulseUs,
+          rawRpm,
+          pulseUs)) {
+    pendingCandidateValid = false;
+    return true;
+  }
+
+  pendingCandidateRpm = rawRpm;
+  pendingCandidatePulseUs = pulseUs;
+  pendingCandidateValid = true;
+  return false;
+}
+
+void setFastRpmTarget(uint16_t rpm) {
+  const uint32_t targetQ8 = static_cast<uint32_t>(rpm) << 8;
+  if (!rpmFilterInitialized) {
+    filteredRpmQ8 = targetQ8;
+    rpmFilterInitialized = true;
+  } else {
+    const int32_t errorQ8 =
+        static_cast<int32_t>(targetQ8) - static_cast<int32_t>(filteredRpmQ8);
+    const uint16_t errorRpm = static_cast<uint16_t>(
+        (errorQ8 < 0 ? -errorQ8 : errorQ8) >> 8);
+    // Cambios grandes: 7/8 en el primer pulso. Cerca del objetivo: 1/2 para
+    // quitar temblor de distribuidor sin crear una cola de filtrado visible.
+    const int32_t adjustmentQ8 = errorRpm >= Config::RPM_FAST_FILTER_THRESHOLD
+        ? errorQ8 - errorQ8 / 8
+        : errorQ8 / 2;
+    filteredRpmQ8 = static_cast<uint32_t>(
+        static_cast<int32_t>(filteredRpmQ8) + adjustmentQ8);
+  }
+
+  displayedRpm = static_cast<uint16_t>((filteredRpmQ8 + 128UL) >> 8);
+  const uint16_t targetSteps = rpmToSteps(displayedRpm);
+  const uint16_t stepChange = targetSteps > tachometerTargetSteps
+      ? targetSteps - tachometerTargetSteps
+      : tachometerTargetSteps - targetSteps;
+  if (stepChange >= Config::TACHOMETER_POSITION_DEADBAND_STEPS ||
+      targetSteps == 0 || targetSteps == Config::TACHOMETER_SCALE_STEPS) {
+    tachometerTargetSteps = targetSteps;
+    tachometer.setPosition(targetSteps);
+  }
+  updateWarningLeds(displayedRpm);
+}
+
+void clearLostRpmSignal() {
+  if (!rpmSignalPresent && !rpmFilterInitialized) return;
+  rpmSignalPresent = false;
+  rpmFilterInitialized = false;
+  pendingCandidateValid = false;
+  filteredRpmQ8 = 0;
+  displayedRpm = 0;
+  lastValidatedRawRpm = 0;
+  lastValidatedPulseUs = 0;
+  lastValidatedPeriodUs = 0;
+  tachometerTargetSteps = 0;
+  tachometer.setPosition(0);
+  updateWarningLeds(0);
+}
+
+void updateRpm() {
   uint32_t pulseUs;
   uint32_t periodUs;
+  uint8_t pulseSequence;
   noInterrupts();
   pulseUs = lastAcceptedPulseUs;
   periodUs = lastPulsePeriodUs;
+  pulseSequence = rpmPulseSequence;
   interrupts();
 
   const uint32_t nowUs = micros();
-  rpmSignalPresent = pulseUs != 0 && periodUs != 0 &&
-      (nowUs - pulseUs) <= Config::RPM_SIGNAL_TIMEOUT_US;
+  if (lastValidatedPulseUs != 0 &&
+      (nowUs - lastValidatedPulseUs) > rpmSignalTimeoutUs()) {
+    // Un calado pone solo RPM a cero; la temperatura permanece activa.
+    clearLostRpmSignal();
+  }
 
-  if (!rpmSignalPresent) {
-    // Un calado pone RPM a cero, pero no toca la temperatura de aceite.
-    filteredRpm = 0.0F;
-    tachometer.setPosition(0);
-    updateWarningLeds(0);
+  if (pulseSequence == lastProcessedPulseSequence) return;
+  lastProcessedPulseSequence = pulseSequence;
+  if (pulseUs == 0 || periodUs == 0) return;
+
+  const uint32_t calculatedRpm = 60000000UL /
+      (periodUs * Config::RPM_PULSES_PER_REVOLUTION);
+  if (calculatedRpm == 0 ||
+      calculatedRpm > Config::RPM_ELECTRICAL_MAX_RPM) return;
+  const uint16_t rawRpm = static_cast<uint16_t>(calculatedRpm);
+  if (!acceptRpmSample(rawRpm, pulseUs)) {
     return;
   }
 
-  float rpm = 60000000.0F /
-      (static_cast<float>(periodUs) * Config::RPM_PULSES_PER_REVOLUTION);
-  if (rpm > Config::TACHOMETER_MAX_RPM) rpm = Config::TACHOMETER_MAX_RPM;
-
-  filteredRpm = filteredRpm == 0.0F
-      ? rpm
-      : filteredRpm + Config::RPM_FILTER_ALPHA * (rpm - filteredRpm);
-  const uint16_t displayedRpm = static_cast<uint16_t>(filteredRpm + 0.5F);
-  tachometer.setPosition(rpmToSteps(displayedRpm));
-  updateWarningLeds(displayedRpm);
+  lastValidatedRawRpm = rawRpm;
+  lastValidatedPulseUs = pulseUs;
+  lastValidatedPeriodUs = periodUs;
+  rpmSignalPresent = true;
+  setFastRpmTarget(rawRpm > Config::TACHOMETER_MAX_RPM
+      ? Config::TACHOMETER_MAX_RPM
+      : rawRpm);
 }
 
 void updateOilTemperature() {
@@ -406,7 +559,9 @@ void updateOilTemperature() {
   lastTemperatureSampleMs = nowMs;
 
   analogRead(Config::OIL_TEMPERATURE_PIN);
+  serviceGaugeMotors();
   temperatureSampleSum += analogRead(Config::OIL_TEMPERATURE_PIN);
+  serviceGaugeMotors();
   ++temperatureSampleCount;
   if (temperatureSampleCount < Config::TEMPERATURE_SAMPLE_COUNT) return;
 
@@ -436,6 +591,7 @@ void updateOilTemperature() {
 }
 
 void printDiagnostics() {
+  if (!Config::ENABLE_PERIODIC_DIAGNOSTICS) return;
   const uint32_t nowMs = millis();
   if ((nowMs - lastDiagnosticMs) < Config::DIAGNOSTIC_INTERVAL_MS) return;
   lastDiagnosticMs = nowMs;
@@ -447,7 +603,7 @@ void printDiagnostics() {
   Serial.print(F(" Vign="));
   Serial.print(ignitionVoltage, 2);
   Serial.print(F(" rpm="));
-  Serial.print(filteredRpm, 0);
+  Serial.print(displayedRpm);
   Serial.print(F(" temp_adc="));
   Serial.print(filteredTemperatureAdc);
   Serial.print(F(" temp_C="));
@@ -460,6 +616,12 @@ void configureOilTemperatureSpeed() {
   oilTemperatureGauge.accelTable = OIL_TEMPERATURE_ACCEL_TABLE;
   oilTemperatureGauge.maxVel =
       OIL_TEMPERATURE_ACCEL_TABLE[OIL_TEMPERATURE_ACCEL_TABLE_SIZE - 1][0];
+}
+
+void configureTachometerSpeed() {
+  tachometer.accelTable = TACHOMETER_ACCEL_TABLE;
+  tachometer.maxVel =
+      TACHOMETER_ACCEL_TABLE[TACHOMETER_ACCEL_TABLE_SIZE - 1][0];
 }
 
 void runAbbreviatedStartupReset() {
@@ -503,7 +665,8 @@ void setup() {
   } else {
     beginShutdown();
   }
-  // La relacion 10:1 se aplica al uso normal, despues del reset estandar.
+  // Las curvas de uso normal se aplican despues del reset estandar validado.
+  configureTachometerSpeed();
   configureOilTemperatureSpeed();
 
   attachInterrupt(
@@ -517,8 +680,7 @@ void setup() {
 }
 
 void loop() {
-  tachometer.update();
-  oilTemperatureGauge.update();
+  serviceGaugeMotors();
 
   updateIgnitionState();
   updateBatteryVoltage();

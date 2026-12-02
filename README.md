@@ -16,7 +16,11 @@ La rama `como_rpm_oiltemp_v1` controla:
 - D12: LED naranja desde `5500 RPM`.
 - D13: LED rojo desde `6000 RPM`.
 
-La bobina de un motor de cuatro cilindros con distribuidor produce dos pulsos por vuelta de cigüeñal. Si faltan pulsos durante 1,5 segundos, sólo el tacómetro vuelve a cero: la temperatura continúa visible mientras haya contacto. Las dos agujas se aparcan únicamente cuando desaparece `12VK`.
+La bobina de un motor de cuatro cilindros con distribuidor produce dos pulsos por vuelta de cigüeñal. El periodo se procesa en cuanto llega un pulso nuevo, sin esperar una ventana fija de 20 ms. Si desaparecen los pulsos, un timeout adaptativo de cuatro periodos, limitado entre `250–750 ms`, lleva sólo el tacómetro a cero: la temperatura continúa visible mientras haya contacto. Las dos agujas se aparcan únicamente cuando desaparece `12VK`.
+
+El tacómetro admite eléctricamente hasta `12000 RPM` para conservar margen sobre su escala de `7000 RPM`. Un salto imposible necesita confirmación en el pulso siguiente, de modo que un rebote aislado no llega a la aguja pero un cambio real brusco sólo pierde un periodo. El filtrado trabaja exclusivamente sobre muestras nuevas: aplica `7/8` de los cambios grandes y `1/2` cerca del objetivo, con una banda mecánica de dos pasos para evitar temblor. No se repite el mismo filtrado varias veces entre pulsos.
+
+Durante el funcionamiento normal, el X25 principal usa una tabla rápida propia que alcanza un paso cada `500 µs`. El movimiento teórico de `800` a `6000 RPM` ante un salto completo es de unos `384 ms`; en el vehículo la consigna cambia progresivamente con las RPM reales. El reset de arranque conserva la velocidad estándar ya validada. Las lecturas ADC atienden ambos motores entre conversiones y los diagnósticos serie periódicos quedan desactivados para no introducir pausas en el tren de pasos.
 
 Después del reset inicial, el X25 de temperatura utiliza una tabla de aceleración diez veces más lenta que la de RPM. No es sólo filtrado de datos: durante el funcionamiento normal su velocidad mecánica también queda limitada a una décima parte.
 
@@ -82,3 +86,4 @@ Las compilaciones y bibliotecas se guardan bajo `%LOCALAPPDATA%/PlatformIO/T2gau
 - Construir y verificar la etapa MOSFET de retención antes de probar el apagado real.
 - Añadir resistencia limitadora a cada LED externo (`330–680 Ω`, según brillo y LED).
 - La rama anterior `combo_test_serial` sí fue probada en COM3; esta versión debe compilarse y probarse en banco antes de conectarla a la bobina real.
+- La curva rápida de `500 µs/paso` compila correctamente, pero debe validarse con la aguja física observando que no pierda pasos en barridos repetidos y cambios de dirección. Si los pierde, el último escalón debe aumentarse antes de usarlo en el vehículo.
