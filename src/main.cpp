@@ -26,12 +26,10 @@ constexpr uint16_t TACHOMETER_MAX_RPM = 7000;
 constexpr uint16_t TACHOMETER_SCALE_STEPS = 280U * 3U;
 constexpr uint16_t STARTUP_SWEEP_RPM = 6500;
 
-// 361 posiciones permiten ordenar explicitamente la posicion 360.
-constexpr uint16_t TEMPERATURE_MOTOR_STEPS = 361;
+// Angulo visible original: 120 grados a tres pasos por grado.
+constexpr uint16_t TEMPERATURE_MOTOR_STEPS = 120U * 3U;
 constexpr uint16_t TEMPERATURE_MIN_C = 0;
 constexpr uint16_t TEMPERATURE_MAX_C = 150;
-constexpr uint16_t TEMPERATURE_HOME_EXTRA_STEPS = 60;
-constexpr uint16_t TEMPERATURE_HOME_STEP_US = 6000;
 
 constexpr size_t COMMAND_BUFFER_SIZE = 32;
 
@@ -223,54 +221,31 @@ void configureOilTemperatureSpeed() {
       OIL_TEMPERATURE_ACCEL_TABLE[OIL_TEMPERATURE_ACCEL_TABLE_SIZE - 1][0];
 }
 
-void homeOilTemperatureSlowly() {
-  // SwitecX25::zero() usa 800 us/paso. Esta aguja tiene demasiada inercia
-  // para seguir esa velocidad y puede perder todos los pasos de retorno.
-  // Forzamos pasos fisicos hacia cero a la velocidad lenta del indicador y
-  // anadimos margen para garantizar el contacto con el tope.
-  const uint16_t homingSteps =
-      Config::TEMPERATURE_MOTOR_STEPS +
-      Config::TEMPERATURE_HOME_EXTRA_STEPS;
-
-  for (uint16_t step = 0; step < homingSteps; ++step) {
-    oilTemperatureGauge.currentStep = 1;
-    oilTemperatureGauge.stepDown();
-    delayMicroseconds(Config::TEMPERATURE_HOME_STEP_US);
-  }
-
-  oilTemperatureGauge.currentStep = 0;
-  oilTemperatureGauge.targetStep = 0;
-  oilTemperatureGauge.vel = 0;
-  oilTemperatureGauge.dir = 0;
-  oilTemperatureGauge.stopped = true;
-}
-
 void runAbbreviatedStartupReset() {
   // Se presupone que el apagado anterior dejo ambas agujas en cero.
-  // Primero barre a 6500 RPM / 150 C, sin golpear cero al inicio.
+  // Conserva la secuencia y velocidad originales, sin hacer cero al inicio.
   tachometer.setPosition(rpmToSteps(Config::STARTUP_SWEEP_RPM));
   oilTemperatureGauge.setPosition(
       TEMPERATURE_STEPS[TEMPERATURE_POINT_COUNT - 1]);
+  tachometer.updateBlocking();
+  oilTemperatureGauge.updateBlocking();
 
-  while (!tachometer.stopped || !oilTemperatureGauge.stopped) {
-    tachometer.update();
-    oilTemperatureGauge.update();
-  }
-
-  // El unico contacto con el tope cero sucede al terminar el barrido.
+  // El cero de escala coincide con el tope mecanico y se calibra contra el.
+  // Los maximos anteriores quedan dentro del angulo visible y no tocan tope.
   tachometer.zero();
-  homeOilTemperatureSlowly();
+  oilTemperatureGauge.zero();
 }
 
 void setup() {
   Serial.begin(Config::SERIAL_BAUD_RATE);
-  configureOilTemperatureSpeed();
   runAbbreviatedStartupReset();
+  // La relacion 10:1 se aplica al uso normal, despues del reset original.
+  configureOilTemperatureSpeed();
 
   Serial.println();
   Serial.println(F("T2gauges: prueba interactiva RPM + temperatura"));
   Serial.println(F("Escalas: 0..7000 RPM y 0..150 C"));
-  Serial.println(F("Barrido: 6500 RPM / 150 C; prioridad RPM:TEMP 10:1"));
+  Serial.println(F("Barrido estandar: 6500 RPM / 150 C; despues RPM:TEMP 10:1"));
   printPrompt();
 }
 

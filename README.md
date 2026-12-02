@@ -17,9 +17,9 @@ Después de cargar el programa, abre el monitor serie a `115200` bps y envía do
 
 Las agujas se moverán a `3500 RPM` y `115 °C`. Los valores fuera de escala quedan limitados a `7000 RPM` y `150 °C`.
 
-El motor de temperatura usa la misma aceleración del tacómetro con todos los retardos multiplicados por diez. Por tanto, su movimiento mecánico es diez veces más lento, también durante el barrido inicial.
+Después del reset, el motor de temperatura usa la misma aceleración del tacómetro con todos los retardos multiplicados por diez. Por tanto, durante las pruebas su movimiento mecánico es diez veces más lento.
 
-El reset de arranque no golpea primero el tope cero: parte de la posición aparcada, sube directamente a `6500 RPM` y `150 °C`, y después lleva ambas agujas contra el tope cero. El retorno de temperatura usa pasos lentos y un margen adicional contra el tope para que la inercia de la aguja no haga perder la calibración.
+El reset de arranque no hace cero al principio: parte de la posición aparcada, sube a `6500 RPM` y al máximo visible de `150 °C` sin tocar los topes superiores, y sólo entonces calibra el cero de ambas agujas contra sus topes mecánicos.
 
 ## PlatformIO y VS Code
 
